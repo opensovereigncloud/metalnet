@@ -685,13 +685,24 @@ func (o *Orchestrator) AddSecurityAssociation(sa mlsbond.SecurityAssociation) er
 
 // replaceExisting handles a step repeated after a crash: an association that is in place counts as
 // done, and keeps its sequence numbers, since starting them anew under the same key would repeat
-// AES-GCM nonces. An association with other keys under the same identity is replaced.
+// AES-GCM nonces. An association with other keys under the same identity is replaced. dpservice
+// does not return the keys, only a fingerprint of them, which is what is compared.
 func (o *Orchestrator) replaceExisting(ctx context.Context, assoc *dpdk.SecurityAssociation) error {
 	have, err := o.dpdk.GetSecurityAssociation(ctx, &assoc.SecurityAssociationMeta)
 	if err != nil {
 		return err
 	}
-	if strings.EqualFold(have.Spec.Key, assoc.Spec.Key) && strings.EqualFold(have.Spec.Salt, assoc.Spec.Salt) {
+	// A dpservice from before the fingerprint reports none. What cannot be compared stays, since
+	// replacing it could restart it under the very keys it already uses.
+	if have.Spec.KeyFingerprint == "" {
+		o.log.Info("Keeping a security association whose keys dpservice does not fingerprint", "name", assoc.GetName())
+		return nil
+	}
+	want, err := dpdk.KeyFingerprint(assoc.Spec.Key, assoc.Spec.Salt)
+	if err != nil {
+		return err
+	}
+	if have.Spec.KeyFingerprint == want {
 		return nil
 	}
 	if _, err := o.dpdk.DeleteSecurityAssociation(ctx, &assoc.SecurityAssociationMeta); err != nil {

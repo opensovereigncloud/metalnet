@@ -186,7 +186,8 @@ var _ = Describe("Encryption", Label("encryption"), Serial, func() {
 			By("keeping the keys of what stays installed when metalnet restarts")
 			env.restartMetalnet()
 			eventuallyReady()
-			Expect(env.keyFileEntry(egress.Spi)).To(HaveKeyWithValue("key", strings.ToLower(egress.Spec.Key)))
+			entry := env.keyFileEntry(egress.Spi)
+			Expect(fingerprintOf(entry["key"].(string), entry["salt"].(string))).To(Equal(egress.Spec.KeyFingerprint))
 		})
 
 		It("removes the associations and the entry when encryption is turned off", func() {
@@ -226,8 +227,8 @@ var _ = Describe("Encryption", Label("encryption"), Serial, func() {
 
 			Eventually(func(g Gomega) {
 				egress, ingress := env.pairedWith(ctx, g, peer, vni)
-				g.Expect(egress.Spec.Key).NotTo(Equal(oldEgress.Spec.Key))
-				g.Expect(ingress.Spec.Key).NotTo(Equal(oldIngress.Spec.Key))
+				g.Expect(egress.Spec.KeyFingerprint).NotTo(Equal(oldEgress.Spec.KeyFingerprint))
+				g.Expect(ingress.Spec.KeyFingerprint).NotTo(Equal(oldIngress.Spec.KeyFingerprint))
 			}, encTimeout, encPolling).Should(Succeed())
 			eventuallyReady()
 		})
@@ -276,7 +277,7 @@ var _ = Describe("Encryption", Label("encryption"), Serial, func() {
 
 			Eventually(func(g Gomega) {
 				egress, _ := env.pairedWith(ctx, g, peer, vni)
-				g.Expect(egress.Spec.Key).NotTo(Equal(oldEgress.Spec.Key))
+				g.Expect(egress.Spec.KeyFingerprint).NotTo(Equal(oldEgress.Spec.KeyFingerprint))
 			}, encTimeout, encPolling).Should(Succeed())
 			eventuallyReady()
 		})
@@ -307,7 +308,7 @@ var _ = Describe("Encryption", Label("encryption"), Serial, func() {
 
 			Eventually(func(g Gomega) {
 				egress, _ := env.pairedWith(ctx, g, peer, vni)
-				g.Expect(egress.Spec.Key).NotTo(Equal(oldEgress.Spec.Key))
+				g.Expect(egress.Spec.KeyFingerprint).NotTo(Equal(oldEgress.Spec.KeyFingerprint))
 			}, encTimeout, encPolling).Should(Succeed())
 			eventuallyReady()
 			Consistently(func(g Gomega) {
@@ -957,11 +958,10 @@ func (e *encryptionEnv) pairedWith(ctx context.Context, g Gomega, peer *peerHost
 	theirs := peer.orch.held()
 	peerIngress, ok := theirs[mlsbond.SecurityAssociationID{VNI: vni, SPI: egress.Spi, Direction: mlsbond.Ingress, Src: local, Dst: remote}]
 	g.Expect(ok).To(BeTrue(), "the peer's ingress for egress spi %d", egress.Spi)
-	g.Expect(hex.EncodeToString(peerIngress.Key)).To(Equal(strings.ToLower(egress.Spec.Key)))
-	g.Expect(hex.EncodeToString(peerIngress.Salt)).To(Equal(strings.ToLower(egress.Spec.Salt)))
+	g.Expect(fingerprintOf(hex.EncodeToString(peerIngress.Key), hex.EncodeToString(peerIngress.Salt))).To(Equal(egress.Spec.KeyFingerprint))
 	peerEgress, ok := theirs[mlsbond.SecurityAssociationID{VNI: vni, SPI: ingress.Spi, Direction: mlsbond.Egress, Src: remote, Dst: local}]
 	g.Expect(ok).To(BeTrue(), "the peer's egress for ingress spi %d", ingress.Spi)
-	g.Expect(hex.EncodeToString(peerEgress.Key)).To(Equal(strings.ToLower(ingress.Spec.Key)))
+	g.Expect(fingerprintOf(hex.EncodeToString(peerEgress.Key), hex.EncodeToString(peerEgress.Salt))).To(Equal(ingress.Spec.KeyFingerprint))
 	return egress, ingress
 }
 
@@ -1015,6 +1015,14 @@ func (e *encryptionEnv) keyFileSPIs() []uint32 {
 		spis = append(spis, uint32(entry["spi"].(float64)))
 	}
 	return spis
+}
+
+// fingerprintOf is what dpservice reports for an association using this hex-encoded key material.
+func fingerprintOf(key, salt string) string {
+	GinkgoHelper()
+	fingerprint, err := dpdk.KeyFingerprint(key, salt)
+	Expect(err).NotTo(HaveOccurred())
+	return fingerprint
 }
 
 func (e *encryptionEnv) keyFileEntry(spi uint32) map[string]any {
